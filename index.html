@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Car vs Obstacles — Pass 10 to Win</title>
+  <style>
+    :root{--bg:#111;--card:#1e1e1e;--accent:#ffcc00}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial;background:linear-gradient(180deg,#0b1220 0%, #0d1b2a 100%);color:#fff;}
+    .wrap{display:flex;gap:20px;align-items:flex-start;justify-content:center;padding:28px}
+    .card{background:rgba(255,255,255,0.03);padding:16px;border-radius:12px;box-shadow:0 6px 18px rgba(2,6,23,0.6);}
+    canvas{display:block;background:linear-gradient(#2b3b4a,#1e2933);border-radius:10px}
+    .info{width:320px}
+    h1{font-size:18px;margin:0 0 8px}
+    p{margin:6px 0 12px;color:#cbd5e1;font-size:13px}
+    .btn{display:inline-block;padding:8px 12px;border-radius:8px;background:var(--accent);color:#111;font-weight:600;text-decoration:none}
+    .stats{display:flex;gap:12px;flex-wrap:wrap}
+    .stat{background:rgba(255,255,255,0.02);padding:8px;border-radius:8px;min-width:120px}
+    footer{font-size:12px;color:#9aa8b6;margin-top:12px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <canvas id="game" width="640" height="400"></canvas>
+    </div>
+
+    <div class="card info">
+      <h1>Car vs Obstacles</h1>
+      <p>Control the car and safely pass <strong>10 obstacles</strong>. When you pass the tenth obstacle you'll hear a trumpet fanfare and win!</p>
+
+      <div class="stats">
+        <div class="stat">Passed: <span id="passed">0</span>/10</div>
+        <div class="stat">Lives: <span id="lives">3</span></div>
+        <div class="stat">Speed: <span id="speed">2</span></div>
+      </div>
+
+      <p>Controls: <strong>Left / Right arrows</strong> or <strong>A / D</strong> to move. <br/>Avoid collisions — if you hit an obstacle you lose one life.</p>
+
+      <p>
+        <a id="restart" class="btn" href="#">Restart</a>
+      </p>
+
+      <footer>Download this file as <code>index.html</code> and publish to GitHub Pages (or upload to any static host).</footer>
+    </div>
+  </div>
+
+  <script>
+  // Game variables
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  let passed = 0; let lives = 3; let baseSpeed = 2;
+  document.getElementById('passed').innerText = passed;
+  document.getElementById('lives').innerText = lives;
+  document.getElementById('speed').innerText = baseSpeed.toFixed(1);
+
+  // Player car
+  const car = {w:48,h:28,x:W/2-24,y:H-70,spd:6, color:'#ff6b6b'};
+
+  // Obstacles
+  const obstacles = [];
+  let spawnTimer = 0;
+  const spawnInterval = 90; // frames
+
+  // Input
+  const keys = {};
+  window.addEventListener('keydown', e=>{keys[e.key]=true;});
+  window.addEventListener('keyup', e=>{keys[e.key]=false;});
+
+  // Helpers
+  function rectsOverlap(a,b){
+    return !(a.x+a.w < b.x || a.x > b.x + b.w || a.y+a.h < b.y || a.y > b.y + b.h);
+  }
+
+  function spawnObstacle(){
+    const w = 50 + Math.random()*60;
+    const x = Math.random()*(W - w - 40) + 20;
+    obstacles.push({x, y:-60, w, h:24, passedCounted:false, color:'#8b9cf0'});
+  }
+
+  // Trumpet fanfare - WebAudio synthesis (simple)
+  const audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+  function playFanfare(){
+    const now = audioCtx.currentTime;
+    const notes = [880, 1320, 1760, 1320]; // simple rising fanfare (A5, E6-ish)
+    let t = 0;
+    notes.forEach((freq,i)=>{
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'triangle';
+      o.frequency.value = freq;
+      g.gain.value = 0;
+      o.connect(g);
+      g.connect(audioCtx.destination);
+      o.start(now + t);
+      g.gain.setValueAtTime(0, now + t);
+      g.gain.linearRampToValueAtTime(0.18, now + t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + t + 0.25);
+      o.stop(now + t + 0.3);
+      t += 0.28;
+    });
+  }
+
+  // Explosion / hit sound
+  function playHit(){
+    const now = audioCtx.currentTime;
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type='sawtooth'; o.frequency.value=200;
+    g.gain.value=0.2;
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(now); o.frequency.exponentialRampToValueAtTime(60, now+0.5);
+    g.gain.exponentialRampToValueAtTime(0.001, now+0.6);
+    o.stop(now+0.6);
+  }
+
+  // Main loop
+  let frame = 0; let gameOver=false; let won=false;
+  function update(){
+    frame++;
+    // Player move
+    if(keys.ArrowLeft || keys.a) car.x -= car.spd;
+    if(keys.ArrowRight || keys.d) car.x += car.spd;
+    car.x = Math.max(10, Math.min(W - car.w - 10, car.x));
+
+    // spawn
+    spawnTimer++;
+    if(spawnTimer >= spawnInterval){ spawnTimer=0; spawnObstacle(); }
+
+    // obstacle movement
+    const speed = baseSpeed + Math.floor(passed/3)*0.4;
+    for(let i=obstacles.length-1;i>=0;i--){
+      const ob = obstacles[i];
+      ob.y += speed;
+      // collision
+      if(rectsOverlap({x:car.x,y:car.y,w:car.w,h:car.h}, ob)){
+        // hit
+        obstacles.splice(i,1);
+        lives--;
+        document.getElementById('lives').innerText = lives;
+        playHit();
+        if(lives<=0){ gameOver=true; }
+      } else if(ob.y > H){
+        // passed
+        if(!ob.passedCounted){ passed++; ob.passedCounted=true; document.getElementById('passed').innerText = passed; }
+        obstacles.splice(i,1);
+        if(passed >= 10 && !won){
+          won = true;
+          playFanfare();
+        }
+      }
+    }
+
+    // draw
+    draw();
+
+    if(!gameOver) requestAnimationFrame(update);
+    else drawGameOver();
+  }
+
+  function draw(){
+    // clear
+    ctx.clearRect(0,0,W,H);
+
+    // road background
+    ctx.fillStyle = '#1b2b36'; ctx.fillRect(0,0,W,H);
+    // road center stripes
+    ctx.fillStyle='rgba(255,255,255,0.06)';
+    for(let y= -((frame*2)%40); y<H; y+=40){ ctx.fillRect(W/2-6,y,12,20); }
+
+    // obstacles
+    obstacles.forEach(ob=>{
+      ctx.fillStyle = ob.color;
+      ctx.fillRect(ob.x, ob.y, ob.w, ob.h);
+      // simple shadow
+      ctx.fillStyle='rgba(0,0,0,0.12)'; ctx.fillRect(ob.x+6, ob.y+6, ob.w, ob.h);
+    });
+
+    // car
+    ctx.fillStyle = car.color; ctx.fillRect(car.x, car.y, car.w, car.h);
+    // wheels
+    ctx.fillStyle='#111'; ctx.fillRect(car.x+6,car.y+car.h-4,12,6); ctx.fillRect(car.x+car.w-18,car.y+car.h-4,12,6);
+
+    // UI overlay
+    ctx.fillStyle='rgba(0,0,0,0.25)'; ctx.fillRect(8,8,160,36);
+    ctx.fillStyle='#fff'; ctx.font='16px sans-serif'; ctx.fillText(`Passed: ${passed}/10`, 16, 30);
+  }
+
+  function drawGameOver(){
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#fff'; ctx.font='32px sans-serif'; ctx.textAlign='center';
+    if(won){ ctx.fillText('You Win! 🎺', W/2, H/2 - 8); }
+    else{ ctx.fillText('Game Over', W/2, H/2 - 8); }
+    ctx.font='16px sans-serif'; ctx.fillText('Press Restart to play again', W/2, H/2 + 22);
+  }
+
+  // Restart
+  document.getElementById('restart').addEventListener('click', e=>{
+    e.preventDefault(); reset();
+  });
+  function reset(){
+    obstacles.length = 0; passed = 0; lives = 3; baseSpeed = 2; frame=0; spawnTimer=0; gameOver=false; won=false;
+    document.getElementById('passed').innerText = passed; document.getElementById('lives').innerText = lives; document.getElementById('speed').innerText = baseSpeed.toFixed(1);
+    // resume loop
+    requestAnimationFrame(update);
+  }
+
+  // Kick off
+  draw(); requestAnimationFrame(update);
+
+  // Make audio context resume on first user gesture (browsers require this)
+  window.addEventListener('pointerdown', ()=>{ if(audioCtx.state === 'suspended') audioCtx.resume(); }, {once:true});
+  </script>
+</body>
+</html>
